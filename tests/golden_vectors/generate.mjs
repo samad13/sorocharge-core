@@ -10,6 +10,7 @@
 // what's committed.
 
 import { mkdirSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -39,6 +40,7 @@ const payerKeypair = Keypair.fromRawEd25519Seed(fixedSeed(0x11));
 const recipientKeypair = Keypair.fromRawEd25519Seed(fixedSeed(0x22));
 const payer = payerKeypair.publicKey();
 const recipient = recipientKeypair.publicKey();
+const contractRecipient = StrKey.encodeContract(fixedSeed(0x22));
 const assetContract = StrKey.encodeContract(fixedSeed(0x33));
 
 const amount = 1000000000n; // 100.0000000 units of a 7-decimal SEP-41 asset
@@ -51,14 +53,15 @@ const minAmount = 1n;
 const maxAmount = (1n << 127n) - 1n; // i128::MAX
 const validUntilLedger = 123456;
 const nonce = 42n; // fixed for reproducibility; a real client uses a random nonce
+const networkPassphrase = Networks.TESTNET;
 
-function buildTransferInvocation(amount) {
+function buildTransferInvocation(amount, paymentRecipient = recipient) {
   const invokeArgs = new xdr.InvokeContractArgs({
     contractAddress: new Address(assetContract).toScAddress(),
     functionName: "transfer",
     args: [
       nativeToScVal(payer, { type: "address" }),
-      nativeToScVal(recipient, { type: "address" }),
+      nativeToScVal(paymentRecipient, { type: "address" }),
       nativeToScVal(amount, { type: "i128" }),
     ],
   });
@@ -72,44 +75,57 @@ function buildTransferInvocation(amount) {
   });
 }
 
-function buildLegacyEntry(amount) {
+function buildLegacyEntry(
+  amount,
+  paymentRecipient = recipient,
+  entryNonce = nonce,
+  entryValidUntilLedger = validUntilLedger,
+) {
   const addressCredentials = new xdr.SorobanAddressCredentials({
     address: new Address(payer).toScAddress(),
-    nonce,
-    signatureExpirationLedger: validUntilLedger,
+    nonce: entryNonce,
+    signatureExpirationLedger: entryValidUntilLedger,
     signature: xdr.ScVal.scvVec([]),
   });
 
   return new xdr.SorobanAuthorizationEntry({
     credentials:
       xdr.SorobanCredentials.sorobanCredentialsAddress(addressCredentials),
-    rootInvocation: buildTransferInvocation(amount),
+    rootInvocation: buildTransferInvocation(amount, paymentRecipient),
   });
 }
 
-function buildAddressV2Entry() {
+function buildAddressV2Entry(
+  paymentRecipient = recipient,
+  entryNonce = nonce,
+  entryValidUntilLedger = validUntilLedger,
+) {
   const addressCredentials = new xdr.SorobanAddressCredentials({
     address: new Address(payer).toScAddress(),
-    nonce,
-    signatureExpirationLedger: validUntilLedger,
+    nonce: entryNonce,
+    signatureExpirationLedger: entryValidUntilLedger,
     signature: xdr.ScVal.scvVec([]),
   });
 
   return new xdr.SorobanAuthorizationEntry({
     credentials:
       xdr.SorobanCredentials.sorobanCredentialsAddressV2(addressCredentials),
-    rootInvocation: buildTransferInvocation(amount),
+    rootInvocation: buildTransferInvocation(amount, paymentRecipient),
   });
 }
 
-function buildDelegatedEntry() {
+function buildDelegatedEntry(
+  paymentRecipient = recipient,
+  entryNonce = nonce,
+  entryValidUntilLedger = validUntilLedger,
+) {
   const delegateAKeypair = Keypair.fromRawEd25519Seed(fixedSeed(0x44));
   const delegateBKeypair = Keypair.fromRawEd25519Seed(fixedSeed(0x55));
 
   const addressCredentials = new xdr.SorobanAddressCredentials({
     address: new Address(payer).toScAddress(),
-    nonce,
-    signatureExpirationLedger: validUntilLedger,
+    nonce: entryNonce,
+    signatureExpirationLedger: entryValidUntilLedger,
     signature: xdr.ScVal.scvVoid(),
   });
 
@@ -123,7 +139,7 @@ function buildDelegatedEntry() {
   const entryWithoutDelegates = new xdr.SorobanAuthorizationEntry({
     credentials:
       xdr.SorobanCredentials.sorobanCredentialsAddress(addressCredentials),
-    rootInvocation: buildTransferInvocation(amount),
+    rootInvocation: buildTransferInvocation(amount, paymentRecipient),
   });
 
   const entry = buildWithDelegatesEntry({
@@ -210,8 +226,53 @@ function writeFixture(
   console.log(`wrote ${path}`);
 }
 
+function legacySigningPayload(entry, entryNonce, entryValidUntilLedger) {
+  const preimage = xdr.HashIdPreimage.envelopeTypeSorobanAuthorization(
+    new xdr.HashIdPreimageSorobanAuthorization({
+      networkId: createHash("sha256").update(networkPassphrase).digest(),
+      nonce: entryNonce,
+      signatureExpirationLedger: entryValidUntilLedger,
+      invocation: entry.rootInvocation,
+    }),
+  );
+  return createHash("sha256").update(preimage.toXDR()).digest("hex");
+}
+
 writeFixture("legacy_transfer", buildLegacyEntry(amount));
 writeFixture("address_v2_transfer", buildAddressV2Entry());
+
+writeFixture(
+  "legacy_transfer_contract_recipient",
+  buildLegacyEntry(amount, contractRecipient),
+  {
+    description:
+      "legacy_transfer_contract_recipient: legacy credentials paying a C... contract address",
+    recipient: contractRecipient,
+  },
+);
+writeFixture(
+  "address_v2_transfer_contract_recipient",
+  buildAddressV2Entry(contractRecipient),
+  {
+    description:
+      "address_v2_transfer_contract_recipient: CAP-71 AddressV2 credentials paying a C... contract address",
+    recipient: contractRecipient,
+  },
+);
+const delegatedContractRecipient = buildDelegatedEntry(contractRecipient);
+writeFixture(
+  "delegated_transfer_contract_recipient",
+  delegatedContractRecipient.entry,
+  {
+    description:
+      "delegated_transfer_contract_recipient: CAP-71 delegated credentials paying a C... contract address",
+    recipient: contractRecipient,
+    delegate_signers: [
+      delegatedContractRecipient.delegateB,
+      delegatedContractRecipient.delegateA,
+    ],
+  },
+);
 
 // The two numeric boundaries of the i128 amount field, both through the
 // same legacy-credential builder so the only variable under test is the
@@ -226,6 +287,62 @@ writeFixture("legacy_transfer_max_amount", buildLegacyEntry(maxAmount), {
     "legacy_transfer_max_amount: a transfer of i128::MAX, the largest representable i128 amount, exercising the Int128Parts hi/lo split at its upper boundary (hi = i64::MAX, lo = u64::MAX)",
   amount: maxAmount,
 });
+
+const boundaryFixtures = [
+  {
+    name: "legacy_nonce_negative_one",
+    description:
+      "legacy_nonce_negative_one: nonce -1, proving signed two's-complement XDR and authorization-payload encoding",
+    nonce: -1n,
+    validUntilLedger,
+  },
+  {
+    name: "legacy_nonce_i64_min",
+    description:
+      "legacy_nonce_i64_min: nonce i64::MIN, the lowest representable signed nonce",
+    nonce: -(1n << 63n),
+    validUntilLedger,
+  },
+  {
+    name: "legacy_nonce_i64_max",
+    description:
+      "legacy_nonce_i64_max: nonce i64::MAX, the highest representable signed nonce",
+    nonce: (1n << 63n) - 1n,
+    validUntilLedger,
+  },
+  {
+    name: "legacy_ledger_zero",
+    description:
+      "legacy_ledger_zero: signature expiration ledger 0, the lowest representable u32 ledger",
+    nonce,
+    validUntilLedger: 0,
+  },
+  {
+    name: "legacy_ledger_u32_max",
+    description:
+      "legacy_ledger_u32_max: signature expiration ledger u32::MAX, the highest representable u32 ledger",
+    nonce,
+    validUntilLedger: 0xffffffff,
+  },
+];
+for (const boundary of boundaryFixtures) {
+  const entry = buildLegacyEntry(
+    amount,
+    recipient,
+    boundary.nonce,
+    boundary.validUntilLedger,
+  );
+  writeFixture(boundary.name, entry, {
+    description: boundary.description,
+    nonce: boundary.nonce.toString(),
+    valid_until_ledger: boundary.validUntilLedger,
+    signing_payload_hex: legacySigningPayload(
+      entry,
+      boundary.nonce,
+      boundary.validUntilLedger,
+    ),
+  });
+}
 
 const delegated = buildDelegatedEntry();
 writeFixture("delegated_transfer", delegated.entry, {
@@ -244,7 +361,6 @@ writeFixture("delegated_transfer_many_signers", manyDelegates.entry, {
   delegate_signers: manyDelegates.delegateSigners,
 });
 
-const networkPassphrase = Networks.TESTNET;
 const signedLegacyEntry = await authorizeEntry(
   buildLegacyEntry(amount),
   payerKeypair,
@@ -306,6 +422,24 @@ writeFixture(
   "address_v2_transfer_signed",
   signedAddressV2Entry,
   { network_passphrase: networkPassphrase },
+  "signed_entry_xdr_base64",
+);
+
+const signedContractRecipientEntry = await authorizeEntry(
+  buildLegacyEntry(amount, contractRecipient),
+  payerKeypair,
+  validUntilLedger,
+  networkPassphrase,
+);
+writeFixture(
+  "legacy_transfer_contract_recipient_signed",
+  signedContractRecipientEntry,
+  {
+    description:
+      "legacy_transfer_contract_recipient_signed: SDK-authorized legacy transfer to a C... contract address",
+    recipient: contractRecipient,
+    network_passphrase: networkPassphrase,
+  },
   "signed_entry_xdr_base64",
 );
 
@@ -473,11 +607,11 @@ function buildX402PaymentEnvelope(signedEntry) {
   const tx = new xdr.Transaction({
     sourceAccount: allZeroSourceAccount,
     fee: 0,
-    seqNum: xdr.SequenceNumber.fromString("0"),
+    seqNum: xdr.Int64.fromString("0"),
     cond: xdr.Preconditions.precondNone(),
     memo: xdr.Memo.memoNone(),
     operations: [operation],
-    ext: new xdr.TransactionExt(0),
+    ext: xdr.TransactionExt.v0(),
   });
   const v1Envelope = new xdr.TransactionV1Envelope({
     tx,
@@ -533,11 +667,11 @@ function buildX402SettlementTx() {
   return new xdr.Transaction({
     sourceAccount,
     fee: settlementFee,
-    seqNum: xdr.SequenceNumber.fromString(settlementSeqNum),
+    seqNum: xdr.Int64.fromString(settlementSeqNum),
     cond: xdr.Preconditions.precondNone(),
     memo: xdr.Memo.memoNone(),
     operations: [operation],
-    ext: new xdr.TransactionExt(1, mppSorobanData),
+    ext: xdr.TransactionExt.sorobanData(mppSorobanData),
   });
 }
 
@@ -547,9 +681,9 @@ const settlementV1EnvelopeUnsigned = new xdr.TransactionV1Envelope({
   signatures: [],
 });
 const settlementTransaction = TransactionBuilder.fromXDR(
-  xdr.TransactionEnvelope.envelopeTypeTx(
-    settlementV1EnvelopeUnsigned,
-  ).toXDR("base64"),
+  xdr.TransactionEnvelope.envelopeTypeTx(settlementV1EnvelopeUnsigned).toXDR(
+    "base64",
+  ),
   networkPassphrase,
 );
 settlementTransaction.sign(facilitatorKeypair);
