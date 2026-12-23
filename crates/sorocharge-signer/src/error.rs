@@ -19,6 +19,9 @@ pub enum SorochargeError {
     /// `Delegated` named the same address as a delegate signer more than
     /// once, which CAP-71-01 forbids (the host rejects the entry).
     DuplicateDelegateSigner,
+    /// The entry uses nested CAP-71 delegate nodes, which this crate does
+    /// not yet interpret or authorize.
+    NestedDelegatesUnsupported,
     /// The entry's `valid_until_ledger` has already passed `current_ledger`.
     ExpiredEntry {
         valid_until_ledger: u32,
@@ -199,6 +202,9 @@ impl fmt::Display for SorochargeError {
             }
             Self::DuplicateDelegateSigner => {
                 write!(f, "delegated credential lists the same signer address more than once")
+            }
+            Self::NestedDelegatesUnsupported => {
+                write!(f, "nested delegated credentials are not supported")
             }
             Self::ExpiredEntry {
                 valid_until_ledger,

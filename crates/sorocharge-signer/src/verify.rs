@@ -6,7 +6,7 @@ use stellar_xdr::{
 
 use crate::entry::{Address, ChargeParams};
 use crate::error::SorochargeError;
-use crate::sign::{signing_payload, SignedEntry};
+use crate::sign::{reject_nested_delegates, signing_payload, SignedEntry};
 
 struct TransferArgs {
     asset_contract: Address,
@@ -58,6 +58,7 @@ fn extract_transfer_args(
 fn authorizing_address_and_signable_nodes(
     credentials: &SorobanCredentials,
 ) -> Result<(Address, Vec<(Address, ScVal)>), SorochargeError> {
+    reject_nested_delegates(credentials)?;
     match credentials {
         SorobanCredentials::Address(c) => Ok((
             c.address.clone(),
@@ -192,6 +193,8 @@ fn is_valid_ed25519_signature(address: &Address, payload: &[u8; 32], scval: &ScV
 /// Returns [`SorochargeError::UnsupportedCredentialType`] for
 /// `SOROBAN_CREDENTIALS_SOURCE_ACCOUNT`, which this library never signs and
 /// so never expects to verify either.
+/// Returns [`SorochargeError::NestedDelegatesUnsupported`] for nested CAP-71
+/// delegate nodes, which are not interpreted by this version of the library.
 ///
 /// # Examples
 ///
@@ -328,6 +331,9 @@ pub fn verify_entry(
 /// already expired or that outlives `expected.valid_until_ledger` — the
 /// same expiry bounds `verify_entry` enforces, checked before any
 /// signature work.
+///
+/// Returns [`SorochargeError::NestedDelegatesUnsupported`] when a delegate
+/// node contains nested delegates.
 ///
 /// # Note
 ///
