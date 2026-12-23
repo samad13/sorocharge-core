@@ -21,6 +21,7 @@ import {
   xdr,
   nativeToScVal,
   authorizeEntry,
+  buildAuthorizationEntryPreimage,
   buildWithDelegatesEntry,
   Operation,
   TransactionBuilder,
@@ -55,12 +56,16 @@ const validUntilLedger = 123456;
 const nonce = 42n; // fixed for reproducibility; a real client uses a random nonce
 const networkPassphrase = Networks.TESTNET;
 
-function buildTransferInvocation(amount, paymentRecipient = recipient) {
+function buildTransferInvocation(
+  amount,
+  paymentRecipient = recipient,
+  from = payer,
+) {
   const invokeArgs = new xdr.InvokeContractArgs({
     contractAddress: new Address(assetContract).toScAddress(),
     functionName: "transfer",
     args: [
-      nativeToScVal(payer, { type: "address" }),
+      nativeToScVal(from, { type: "address" }),
       nativeToScVal(paymentRecipient, { type: "address" }),
       nativeToScVal(amount, { type: "i128" }),
     ],
@@ -99,9 +104,11 @@ function buildAddressV2Entry(
   paymentRecipient = recipient,
   entryNonce = nonce,
   entryValidUntilLedger = validUntilLedger,
+  entryPayer = payer,
+  entryAmount = amount,
 ) {
   const addressCredentials = new xdr.SorobanAddressCredentials({
-    address: new Address(payer).toScAddress(),
+    address: new Address(entryPayer).toScAddress(),
     nonce: entryNonce,
     signatureExpirationLedger: entryValidUntilLedger,
     signature: xdr.ScVal.scvVec([]),
@@ -110,7 +117,11 @@ function buildAddressV2Entry(
   return new xdr.SorobanAuthorizationEntry({
     credentials:
       xdr.SorobanCredentials.sorobanCredentialsAddressV2(addressCredentials),
-    rootInvocation: buildTransferInvocation(amount, paymentRecipient),
+    rootInvocation: buildTransferInvocation(
+      entryAmount,
+      paymentRecipient,
+      entryPayer,
+    ),
   });
 }
 
@@ -144,7 +155,7 @@ function buildDelegatedEntry(
 
   const entry = buildWithDelegatesEntry({
     entry: entryWithoutDelegates,
-    validUntilLedgerSeq: validUntilLedger,
+    validUntilLedgerSeq: entryValidUntilLedger,
     delegates,
   });
 
@@ -273,6 +284,33 @@ writeFixture(
     ],
   },
 );
+
+// An AddressV2 entry whose payer is a contract (C...) address. CAP-71's
+// address-bound preimage hashes the address in, and smart-wallet payers are
+// contracts; this fixture proves both the entry bytes and the signing payload
+// match the reference SDK for that shape.
+const contractPayer = StrKey.encodeContract(fixedSeed(0x77));
+const contractPayerEntry = buildAddressV2Entry(
+  recipient,
+  nonce,
+  validUntilLedger,
+  contractPayer,
+);
+const contractPayerPreimage = buildAuthorizationEntryPreimage(
+  contractPayerEntry,
+  validUntilLedger,
+  Networks.TESTNET,
+);
+const contractPayerPayload = createHash("sha256")
+  .update(contractPayerPreimage.toXdr())
+  .digest("hex");
+writeFixture("address_v2_contract_payer", contractPayerEntry, {
+  description:
+    "address_v2_contract_payer: an unsigned AddressV2 entry whose payer is a contract (C...) address, with the reference SDK's signing-payload hash",
+  payer: contractPayer,
+  network_passphrase: Networks.TESTNET,
+  signing_payload_sha256: contractPayerPayload,
+});
 
 // The two numeric boundaries of the i128 amount field, both through the
 // same legacy-credential builder so the only variable under test is the
