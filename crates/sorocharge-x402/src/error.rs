@@ -285,7 +285,7 @@ pub enum X402Error {
     /// `error_reason` carries that status, per the x402 `/settle` response
     /// shape.
     SettlementFailed { reason: String },
-/// The amount is not a positive integer string.
+    /// The amount is not a positive integer string.
     InvalidAmount { amount: String },
     /// The asset string is not a valid Stellar contract address (C...). concurrency/parsing check.
     InvalidAsset { asset: String },
@@ -521,5 +521,23 @@ impl From<PolicyViolation> for X402Error {
 impl From<SorochargeError> for X402Error {
     fn from(e: SorochargeError) -> Self {
         Self::Signing(e)
+    }
+}
+
+impl From<sorocharge_tx::Error> for X402Error {
+    fn from(error: sorocharge_tx::Error) -> Self {
+        match error {
+            sorocharge_tx::Error::XdrEncodingFailed { reason } => {
+                Self::XdrEncodingFailed { reason }
+            }
+            sorocharge_tx::Error::UnexpectedTransactionShape { reason } => {
+                Self::UnexpectedTransactionShape { reason }
+            }
+            sorocharge_tx::Error::ForbiddenCredentialType => Self::ForbiddenCredentialType,
+            sorocharge_tx::Error::UnsupportedSignerAddress => Self::XdrEncodingFailed {
+                reason: "facilitator signer must be an Ed25519 account".to_string(),
+            },
+            sorocharge_tx::Error::Signing(error) => Self::from(error),
+        }
     }
 }
